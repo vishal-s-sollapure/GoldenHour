@@ -126,7 +126,7 @@ GoldenHour provides dedicated views accessible via the responsive navigation bar
 * **Interactive Mapping**: [Leaflet v1.9.4](https://leafletjs.com/) with OpenStreetMap CDN tile servers (`tile.openstreetmap.org`).
 * **Audio Synthesis**: Native **Web Audio API** (`AudioContext`) generating low-latency synthetic sine waves for CPR rhythm pacing.
 * **Voice Synthesis**: Native **Web Speech API** (`window.speechSynthesis`) for local device text-to-speech.
-* **Storage**: In-memory client state with optional browser `localStorage` integration for emergency contacts.
+* **Storage**: In-memory client state with optional browser `localStorage` integration for emergency node server.jscontacts.
 
 ---
 
