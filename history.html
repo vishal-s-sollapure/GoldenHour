@@ -46,10 +46,10 @@
       </div>
     </div>
 
-    <!-- Persistent SQLite Incident History Table -->
+    <!-- Persistent JSON Incident History Table -->
     <div class="guide-card">
       <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px;">
-        <h3>🗄️ Persistent Incident History (SQLite)</h3>
+        <h3>🗄️ Persistent Incident History (JSON Store)</h3>
         <button id="refreshIncidentsBtn" class="btn btn-outline-light btn-sm" onclick="loadIncidents()">🔄 Refresh</button>
       </div>
 
@@ -124,17 +124,8 @@
 
   </main>
 
+  <script src="js/utils.js"></script>
   <script>
-    function escapeHtml(str) {
-      if (str === null || str === undefined) return '';
-      return String(str)
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;')
-        .replace(/'/g, '&#39;');
-    }
-
     function loadIncidents() {
       fetch('/api/incidents')
         .then(res => res.json())

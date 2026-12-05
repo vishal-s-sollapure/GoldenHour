@@ -15,16 +15,19 @@ class CprMetronome {
   }
 
   init() {
-    if (!this.audioCtx) {
-      const AudioContext = window.AudioContext || window.webkitAudioContext;
-      this.audioCtx = new AudioContext();
+    if (!this.audioCtx && typeof window !== 'undefined') {
+      const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+      if (AudioContextClass) {
+        this.audioCtx = new AudioContextClass();
+      }
     }
   }
 
   start(onBeat) {
+    this.stop();
     this.init();
-    if (this.audioCtx.state === 'suspended') {
-      this.audioCtx.resume();
+    if (this.audioCtx && this.audioCtx.state === 'suspended') {
+      this.audioCtx.resume().catch(() => {});
     }
 
     this.isPlaying = true;
@@ -37,25 +40,29 @@ class CprMetronome {
       if (!this.isPlaying) return;
 
       this.beatCount++;
-      const osc = this.audioCtx.createOscillator();
-      const gain = this.audioCtx.createGain();
+      if (this.audioCtx) {
+        try {
+          const osc = this.audioCtx.createOscillator();
+          const gain = this.audioCtx.createGain();
 
-      // High pitch accent for beat 1 of 30, solid tone for rest
-      osc.frequency.value = (this.beatCount % 30 === 1) ? 950 : 750;
-      osc.type = 'sine';
+          // High pitch accent for beat 1 of 30, solid tone for rest
+          osc.frequency.value = (this.beatCount % 30 === 1) ? 950 : 750;
+          osc.type = 'sine';
 
-      gain.gain.setValueAtTime(0.22, this.audioCtx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.001, this.audioCtx.currentTime + 0.08);
+          gain.gain.setValueAtTime(0.22, this.audioCtx.currentTime);
+          gain.gain.exponentialRampToValueAtTime(0.001, this.audioCtx.currentTime + 0.08);
 
-      osc.connect(gain);
-      gain.connect(this.audioCtx.destination);
-      osc.onended = () => {
-        osc.disconnect();
-        gain.disconnect();
-      };
+          osc.connect(gain);
+          gain.connect(this.audioCtx.destination);
+          osc.onended = () => {
+            osc.disconnect();
+            gain.disconnect();
+          };
 
-      osc.start();
-      osc.stop(this.audioCtx.currentTime + 0.08);
+          osc.start();
+          osc.stop(this.audioCtx.currentTime + 0.08);
+        } catch (_) {}
+      }
 
       if (typeof this.onBeatCallback === 'function') {
         this.onBeatCallback(this.beatCount);

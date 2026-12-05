@@ -7,7 +7,6 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
-const url = require('url');
 const crypto = require('crypto');
 
 // Lightweight built-in .env parser (zero external dependencies)
@@ -446,10 +445,16 @@ const FORBIDDEN_FILE_PATTERNS = [
   /^tests\//i
 ];
 
-function serveStaticAsset(req, res, pathname, method) {
+function serveStaticAsset(req, res, pathname, method, rawPath = pathname) {
   if (method !== 'GET' && method !== 'HEAD') {
     res.writeHead(405, { ...SECURITY_HEADERS, Allow: 'GET, HEAD' });
     return res.end('Method Not Allowed');
+  }
+
+  // Reject explicit directory traversal segments before URL normalization (CWE-22)
+  if (/(^|[\\/])\.\.([\\/]|$)/.test(rawPath) || rawPath.toLowerCase().includes('%2e%2e')) {
+    res.writeHead(403, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain' });
+    return res.end('Access Denied');
   }
 
   const filePath = pathname === '/' ? '/index.html' : pathname;
@@ -531,8 +536,14 @@ function sendCachedFile(req, res, filePath, stats, method) {
 
 // Built-in HTTP Request Dispatcher
 function handleRequest(req, res) {
-  const parsedUrl = url.parse(req.url, true);
-  const pathname = parsedUrl.pathname || '/';
+  const rawUrl = req.url || '/';
+  const rawPath = rawUrl.split('?')[0];
+  let pathname = '/';
+  try {
+    pathname = decodeURIComponent(new URL(rawUrl, 'http://localhost').pathname || '/');
+  } catch (_) {
+    return sendJson(res, 400, { error: 'Malformed request URL', demoOnly: true }, req);
+  }
   const method = req.method;
 
   if (method === 'OPTIONS') return handleCorsPreflight(req, res);
@@ -583,7 +594,7 @@ function handleRequest(req, res) {
     return sendJson(res, 404, { error: `API route '${pathname}' not found`, demoOnly: true }, req);
   }
 
-  return serveStaticAsset(req, res, pathname, method);
+  return serveStaticAsset(req, res, pathname, method, rawPath);
 }
 
 const server = http.createServer(handleRequest);

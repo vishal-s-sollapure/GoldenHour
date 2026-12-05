@@ -4,16 +4,6 @@
  * Multilingual UI Renderer, & Web Speech Synthesis (TTS) Engine.
  */
 
-function escapeHtml(str) {
-  if (str === null || str === undefined) return '';
-  return String(str)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
 const DEFAULT_CONTACTS = [
   { name: 'Family Member', phone: '+919876543210' },
   { name: 'Emergency Doctor', phone: '+919812345678' }
@@ -694,49 +684,35 @@ function renderFirstAidGuides(t) {
   `).join('');
 }
 
-// Global CPR Metronome State & Visual Audio Feedback (110 BPM ≈ 545ms)
-let metronomeInterval = null;
-let cprBeatCount = 0;
-
+// Global CPR Metronome UI Controller (Delegates to CprMetronome in js/metronome.js)
 function toggleCprMetronome() {
   const btn = document.getElementById('metronome-btn');
   const circle = document.getElementById('metronomePulseCircle');
+  const engine = window.cprMetronome;
+  if (!engine) return;
 
-  if (metronomeInterval) {
-    clearInterval(metronomeInterval);
-    metronomeInterval = null;
-    cprBeatCount = 0;
-
+  if (engine.isPlaying) {
+    engine.stop();
     if (btn) {
-      btn.innerText = "🎵 Start CPR Compression Metronome (110 BPM)";
-      btn.style.background = "#ef4444";
-      btn.style.color = "#ffffff";
+      btn.innerText = '🎵 Start CPR Compression Metronome (110 BPM)';
+      btn.style.background = '#ef4444';
+      btn.style.color = '#ffffff';
     }
     if (circle) {
       circle.classList.remove('running', 'pulsing');
       circle.innerHTML = "<span>110</span><span style='font-size: 0.7rem; font-weight: 600;'>BPM</span>";
     }
   } else {
-    // Ensure AudioContext is initialized/resumed on user click gesture
-    getAudioContext();
-
-    // 110 BPM = 60,000ms / 110 ≈ 545ms per beat
-    playBeepSound();
-    triggerBeatVisual();
-
-    metronomeInterval = setInterval(() => {
-      playBeepSound();
-      triggerBeatVisual();
-    }, 545);
-
     if (btn) {
-      btn.innerText = "🛑 Stop CPR Metronome (Running)";
-      btn.style.background = "#10b981";
-      btn.style.color = "#ffffff";
+      btn.innerText = '🛑 Stop CPR Metronome (Running)';
+      btn.style.background = '#10b981';
+      btn.style.color = '#ffffff';
     }
     if (circle) {
       circle.classList.add('running');
     }
+
+    engine.start((beatCount) => triggerBeatVisual(beatCount));
 
     if (window.metricsEngine) {
       window.metricsEngine.recordAction('Started CPR Metronome (110 BPM)');
@@ -744,13 +720,11 @@ function toggleCprMetronome() {
   }
 }
 
-function triggerBeatVisual() {
+function triggerBeatVisual(beatCount) {
   const circle = document.getElementById('metronomePulseCircle');
   if (!circle) return;
 
-  cprBeatCount++;
-  // Cycle compressions 1 to 30
-  const cycleBeat = ((cprBeatCount - 1) % 30) + 1;
+  const cycleBeat = ((beatCount - 1) % 30) + 1;
   circle.innerHTML = `
     <span style="font-size: 0.7rem; letter-spacing: 0.5px; opacity: 0.9;">BEAT</span>
     <span style="font-size: 1.35rem; line-height: 1;">${cycleBeat}</span>
@@ -761,46 +735,6 @@ function triggerBeatVisual() {
   setTimeout(() => {
     if (circle) circle.classList.remove('pulsing');
   }, 140);
-}
-
-// Reusable single AudioContext to prevent hardware context leaks
-function getAudioContext() {
-  if (!window._cprAudioCtx) {
-    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-    if (AudioContextClass) {
-      window._cprAudioCtx = new AudioContextClass();
-    }
-  }
-  if (window._cprAudioCtx && window._cprAudioCtx.state === 'suspended') {
-    window._cprAudioCtx.resume().catch(() => {});
-  }
-  return window._cprAudioCtx;
-}
-
-function playBeepSound() {
-  try {
-    const ctx = getAudioContext();
-    if (!ctx) return;
-
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    
-    // Slight pitch accent for beat 1 of 30 cycle
-    const isFirstBeat = (cprBeatCount % 30 === 1);
-    osc.type = 'sine';
-    osc.frequency.value = isFirstBeat ? 950 : 800;
-    
-    gain.gain.setValueAtTime(0.18, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.08);
-    
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    
-    osc.start();
-    osc.stop(ctx.currentTime + 0.08);
-  } catch (err) {
-    console.warn('Web Audio playback error:', err);
-  }
 }
 
 // Text-to-Speech (TTS) Engine in English, Hindi, and Kannada

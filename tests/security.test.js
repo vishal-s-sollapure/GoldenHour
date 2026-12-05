@@ -15,7 +15,13 @@
  */
 
 const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
 const { EventEmitter } = require('events');
+
+const TEST_SEC_DB = path.join(__dirname, 'security_test_db.json');
+process.env.DB_FILE = TEST_SEC_DB;
+
 const { handleRequest, sanitizeString } = require('../server.js');
 
 console.log('===============================================================');
@@ -215,13 +221,74 @@ async function runAllSecurityTests() {
     }
   });
 
+  // S13: CSP & HSTS Headers
+  await test('S13: Content-Security-Policy and Strict-Transport-Security headers present', async () => {
+    const res = await mockHttpCall({ url: '/api/health' });
+    assert.strictEqual(res.statusCode, 200);
+    assert(res.headers['content-security-policy'].includes("default-src 'self'"));
+    assert(res.headers['content-security-policy'].includes("frame-ancestors 'none'"));
+    assert(res.headers['strict-transport-security'].includes('max-age=31536000'));
+  });
+
+  // S14: Multi-byte UTF-8 Payload Byte Ceiling
+  await test('S14: Multi-byte UTF-8 payload exceeding 100 KB bytes rejected with HTTP 413', async () => {
+    // 40,000 emojis = 40k chars (<100k chars) but ~160 KB bytes (>100 KB bytes)
+    const utf8Text = '🚨'.repeat(40000);
+    const payload = JSON.stringify({ language: 'en', location_address: utf8Text });
+    const res = await mockHttpCall({
+      url: '/api/incidents',
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: payload
+    });
+    assert.strictEqual(res.statusCode, 413, `Expected 413 for >100KB UTF-8 payload, got ${res.statusCode}`);
+  });
+
+  // S15: Static Asset ETag & 304 Not Modified Caching
+  await test('S15: Static asset responses return ETag and honor If-None-Match with HTTP 304', async () => {
+    const first = await mockHttpCall({ url: '/js/utils.js' });
+    assert.strictEqual(first.statusCode, 200);
+    assert(first.headers['etag'], 'ETag header must be present');
+    assert(first.headers['cache-control'].includes('max-age=3600'));
+
+    const second = await mockHttpCall({
+      url: '/js/utils.js',
+      headers: { 'If-None-Match': first.headers['etag'] }
+    });
+    assert.strictEqual(second.statusCode, 304);
+    assert.strictEqual(second.body, '');
+  });
+
+  // S16: Sliding-Window Rate Limiter on Mutating APIs
+  await test('S16: IP rate limiter enforces HTTP 429 after 30 writes/minute', async () => {
+    const mockIp = '198.51.100.42';
+    let lastStatus = 200;
+    for (let i = 0; i < 31; i++) {
+      const res = await mockHttpCall({
+        url: '/api/demo/alerts',
+        method: 'POST',
+        headers: { 'X-Forwarded-For': mockIp, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ recipient_type: 'VOLUNTEER', recipient_name: `Test ${i}` })
+      });
+      lastStatus = res.statusCode;
+    }
+    assert.strictEqual(lastStatus, 429, `Expected 429 on 31st request, got ${lastStatus}`);
+  });
+
   console.log('\n===============================================================');
   console.log(`🎉 ALL ${passed}/${total} SECURITY & HARDENING TESTS PASSED!`);
   console.log('GoldenHour backend verified against CORS, DoS, XSS, and disclosure risks.');
   console.log('===============================================================\n');
 }
 
-runAllSecurityTests().catch(err => {
-  console.error('\n❌ Security Test Suite Failed:', err.message);
-  process.exit(1);
-});
+runAllSecurityTests()
+  .finally(() => {
+    try {
+      if (fs.existsSync(TEST_SEC_DB)) fs.unlinkSync(TEST_SEC_DB);
+      if (fs.existsSync(`${TEST_SEC_DB}.bak`)) fs.unlinkSync(`${TEST_SEC_DB}.bak`);
+    } catch (_) {}
+  })
+  .catch(err => {
+    console.error('\n❌ Security Test Suite Failed:', err.message);
+    process.exit(1);
+  });

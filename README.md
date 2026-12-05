@@ -117,7 +117,8 @@ GoldenHour provides dedicated views accessible via the responsive navigation bar
   * `http`: High-throughput request handling and routing.
   * `fs`: Atomic persistence, backup generation, and static file streaming.
   * `path`: Cross-platform path resolution and directory traversal sanitization.
-  * `url`: URL path and parameter parsing.
+  * `crypto`: Cryptographically random ID generation (`crypto.randomInt`).
+  * Built-in **WHATWG `URL` API**: Standards-compliant URL path parsing.
 * **Zero Required Dependencies**: The production server runs immediately via `node server.js` without running `npm install`.
 * **Optional Framework Modules**: Express (`^4.19.2`) and CORS (`^2.8.5`) are declared in [`package.json`](package.json) and organized in [`src/routes/`](src/routes/) for modular environments.
 
@@ -126,7 +127,7 @@ GoldenHour provides dedicated views accessible via the responsive navigation bar
 * **Interactive Mapping**: [Leaflet v1.9.4](https://leafletjs.com/) with OpenStreetMap CDN tile servers (`tile.openstreetmap.org`).
 * **Audio Synthesis**: Native **Web Audio API** (`AudioContext`) generating low-latency synthetic sine waves for CPR rhythm pacing.
 * **Voice Synthesis**: Native **Web Speech API** (`window.speechSynthesis`) for local device text-to-speech.
-* **Storage**: In-memory client state with optional browser `localStorage` integration for emergency node server.jscontacts.
+* **Storage**: In-memory client state with browser `localStorage` persistence for emergency contacts.
 
 ---
 
@@ -505,7 +506,7 @@ node tests/security.test.js
 node tests/frontend_safety.test.js
 ```
 
-### Verified Test Results (34/34 Passed)
+### Verified Test Results (38/38 Passed)
 ```text
 ===============================================================
 🧪 Running GoldenHour Final Release Readiness Regression Tests
@@ -546,16 +547,20 @@ node tests/frontend_safety.test.js
 ✅ Passed (10): S10: Directory traversal attempts (../) blocked with HTTP 403
 ✅ Passed (11): S11: Input sanitizer strips direct HTML tag brackets to prevent stored XSS
 ✅ Passed (12): S12: /api/test-run endpoint is blocked in production (NODE_ENV=production)
+✅ Passed (13): S13: Content-Security-Policy and Strict-Transport-Security headers present
+✅ Passed (14): S14: Multi-byte UTF-8 payload exceeding 100 KB bytes rejected with HTTP 413
+✅ Passed (15): S15: Static asset responses return ETag and honor If-None-Match with HTTP 304
+✅ Passed (16): S16: IP rate limiter enforces HTTP 429 after 30 writes/minute
 
 ===============================================================
-🎉 ALL 12/12 SECURITY & HARDENING TESTS PASSED!
+🎉 ALL 16/16 SECURITY & HARDENING TESTS PASSED!
 ===============================================================
 
 ===============================================================
 🛡️ Running GoldenHour Frontend Safety & Clinical Invariant Tests
 ===============================================================
 
-✅ Passed (1): FS1: HTML escaping helper properly escapes dangerous characters (&, <, >, ", ')
+✅ Passed (1): FS1: Shared escapeHtml() in js/utils.js escapes dangerous characters (&, <, >, ", ')
 ✅ Passed (2): FS2: Direct 112 emergency dialer constraint strictly maintained in HTML markup
 ✅ Passed (3): FS3: Emergency contact validation accepts valid entries and rejects invalid formats
 ✅ Passed (4): FS4: Emergency message generator suppresses coordinates when location sharing is paused
@@ -566,7 +571,7 @@ node tests/frontend_safety.test.js
 
 ===============================================================
 🎉 ALL 8/8 FRONTEND & CLINICAL INVARIANT TESTS PASSED!
-Total Verified Passing Tests: 34 / 34
+Total Verified Passing Tests: 38 / 38
 ===============================================================
 ```
 
@@ -649,7 +654,7 @@ Contributions are welcomed from developers, emergency medical professionals, and
 1. **Safety First**: Never introduce dependencies or UX friction that obstruct the immediate availability of the 112 dialer.
 2. **Zero Generative AI for Medical Procedures**: All clinical text additions must be sourced from published, accredited clinical resuscitation councils.
 3. **Zero Required NPM Dependencies**: Ensure core runtime scripts execute using standard Node.js libraries.
-4. **Test Before Submitting**: Run `npm test` and ensure all 12 regression tests pass prior to submitting a pull request.
+4. **Test Before Submitting**: Run `npm test` and ensure all regression, security, and frontend safety tests pass prior to submitting a pull request.
 
 ---
 

@@ -7,6 +7,7 @@
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
+const { escapeHtml } = require('../js/utils.js');
 
 let totalTests = 0;
 let passedTests = 0;
@@ -27,18 +28,8 @@ console.log('===============================================================');
 console.log('🛡️ Running GoldenHour Frontend Safety & Clinical Invariant Tests');
 console.log('===============================================================');
 
-// FS1: HTML escaping helper prevents XSS
-runTest('FS1: HTML escaping helper properly escapes dangerous characters (&, <, >, ", \')', () => {
-  function escapeHtml(str) {
-    if (str === null || str === undefined) return '';
-    return String(str)
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#39;');
-  }
-
+// FS1: Shared HTML escaping helper prevents XSS
+runTest('FS1: Shared escapeHtml() in js/utils.js escapes dangerous characters (&, <, >, ", \')', () => {
   const payload = '<script>alert("XSS")</script>&foo=\'bar\'';
   const escaped = escapeHtml(payload);
   assert.strictEqual(escaped.includes('<script>'), false);
