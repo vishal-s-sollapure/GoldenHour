@@ -8,6 +8,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const url = require('url');
+const crypto = require('crypto');
 
 // Lightweight built-in .env parser (zero external dependencies)
 function loadEnvFile() {
@@ -55,7 +56,10 @@ const SECURITY_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
   'X-Frame-Options': 'DENY',
   'Referrer-Policy': 'strict-origin-when-cross-origin',
-  'Permissions-Policy': 'camera=(), microphone=(), payment=()'
+  'Permissions-Policy': 'camera=(), microphone=(), payment=()',
+  'X-Permitted-Cross-Domain-Policies': 'none',
+  'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
+  'Content-Security-Policy': "default-src 'self'; script-src 'self' 'unsafe-inline' https://unpkg.com; style-src 'self' 'unsafe-inline' https://unpkg.com https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: https://*.tile.openstreetmap.org https://unpkg.com; connect-src 'self' https://nominatim.openstreetmap.org; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
 };
 
 // CORS Origin Matcher respecting ALLOWED_ORIGIN configuration
@@ -113,8 +117,9 @@ function sendJson(res, statusCode, data, req) {
   res.writeHead(statusCode, {
     ...SECURITY_HEADERS,
     'Content-Type': 'application/json; charset=UTF-8',
+    'Cache-Control': 'no-store',
     'Access-Control-Allow-Origin': origin,
-    'Access-Control-Allow-Methods': 'GET, POST, PUT, OPTIONS',
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type, Authorization',
     'Access-Control-Max-Age': '86400'
   });
@@ -122,23 +127,27 @@ function sendJson(res, statusCode, data, req) {
 }
 
 function parseJsonBody(req, callback) {
-  let body = '';
+  const chunks = [];
+  let totalBytes = 0;
   let exceeded = false;
 
   req.on('data', chunk => {
     if (exceeded) return;
-    body += chunk;
-    if (body.length > MAX_BODY_SIZE) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
+    totalBytes += buf.length;
+    if (totalBytes > MAX_BODY_SIZE) {
       exceeded = true;
       if (typeof req.pause === 'function') req.pause();
       const err = new Error('Payload Too Large: Maximum request payload is 100 KB');
       err.statusCode = 413;
-      callback(err);
+      return callback(err);
     }
+    chunks.push(buf);
   });
 
   req.on('end', () => {
     if (exceeded) return;
+    const body = Buffer.concat(chunks).toString('utf8');
     if (!body || !body.trim()) {
       return callback(null, {});
     }
@@ -158,90 +167,78 @@ function parseJsonBody(req, callback) {
   });
 }
 
-// Built-in HTTP Request Handler
-function handleRequest(req, res) {
-  const parsedUrl = url.parse(req.url, true);
-  const pathname = parsedUrl.pathname || '/';
-  const method = req.method;
+function enforceRateLimitAndParse(req, res, limitMsg, onPayload) {
+  if (isRateLimited(req)) {
+    return sendJson(res, 429, { error: limitMsg, demoOnly: true }, req);
+  }
+  return parseJsonBody(req, (err, payload) => {
+    if (err) {
+      return sendJson(res, err.statusCode || 400, { error: err.message, demoOnly: true }, req);
+    }
+    onPayload(payload || {});
+  });
+}
 
-  // 1. Handle CORS Preflight
-  if (method === 'OPTIONS') {
-    const origin = getCorsOrigin(req);
-    res.writeHead(204, {
-      ...SECURITY_HEADERS,
-      'Access-Control-Allow-Origin': origin,
-      'Access-Control-Allow-Methods': 'GET, POST, PUT, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-      'Access-Control-Max-Age': '86400'
-    });
-    return res.end();
+function handleCorsPreflight(req, res) {
+  const origin = getCorsOrigin(req);
+  res.writeHead(204, {
+    ...SECURITY_HEADERS,
+    'Access-Control-Allow-Origin': origin,
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    'Access-Control-Max-Age': '86400'
+  });
+  return res.end();
+}
+
+function handleHealth(req, res, method) {
+  if (method !== 'GET') {
+    return sendJson(res, 405, { error: 'Method Not Allowed. Use GET.', demoOnly: true }, req);
+  }
+  return sendJson(res, 200, {
+    status: 'OK',
+    app: 'GoldenHour',
+    tagline: 'Help Before the Ambulance Arrives',
+    priorityCall: 'India 112 unblocked',
+    nonDiagnostic: true,
+    demoOnly: true,
+    timestamp: new Date().toISOString()
+  }, req);
+}
+
+function handleIncidentsCollection(req, res, method) {
+  if (method === 'GET') {
+    const incidents = db.getIncidents();
+    return sendJson(res, 200, { demoOnly: true, total: incidents.length, incidents }, req);
   }
 
-  // 2. API Endpoints
-
-  // GET /api/health
-  if (pathname === '/api/health') {
-    if (method !== 'GET') {
-      return sendJson(res, 405, { error: 'Method Not Allowed. Use GET.', demoOnly: true }, req);
-    }
-    return sendJson(res, 200, {
-      status: 'OK',
-      app: 'GoldenHour',
-      tagline: 'Help Before the Ambulance Arrives',
-      priorityCall: 'India 112 unblocked',
-      nonDiagnostic: true,
-      demoOnly: true,
-      timestamp: new Date().toISOString()
-    }, req);
-  }
-
-  // GET & POST /api/incidents
-  if (pathname === '/api/incidents') {
-    if (method === 'GET') {
-      const incidents = db.getIncidents();
-      return sendJson(res, 200, {
-        demoOnly: true,
-        total: incidents.length,
-        incidents
-      }, req);
-    }
-
-    if (method === 'POST') {
-      if (isRateLimited(req)) {
-        return sendJson(res, 429, {
-          error: 'Rate limit exceeded: Too many incident submissions from this IP. Please wait 60 seconds.',
-          demoOnly: true
-        }, req);
-      }
-
-      return parseJsonBody(req, (err, payload) => {
-        if (err) {
-          return sendJson(res, err.statusCode || 400, { error: err.message, demoOnly: true }, req);
-        }
-
-        const { language, location_lat, location_lng, location_address } = payload || {};
+  if (method === 'POST') {
+    return enforceRateLimitAndParse(
+      req,
+      res,
+      'Rate limit exceeded: Too many incident submissions from this IP. Please wait 60 seconds.',
+      (payload) => {
+        const { language, location_lat, location_lng, location_address } = payload;
 
         if (language && !['en', 'hi', 'kn'].includes(language)) {
           return sendJson(res, 400, { error: 'Invalid language specified. Supported: en, hi, kn', demoOnly: true }, req);
         }
-        if (location_lat !== undefined && (typeof location_lat !== 'number' || isNaN(location_lat) || location_lat < -90 || location_lat > 90)) {
+        if (location_lat !== undefined && (typeof location_lat !== 'number' || Number.isNaN(location_lat) || location_lat < -90 || location_lat > 90)) {
           return sendJson(res, 400, { error: 'Invalid latitude value. Range: -90 to 90', demoOnly: true }, req);
         }
-        if (location_lng !== undefined && (typeof location_lng !== 'number' || isNaN(location_lng) || location_lng < -180 || location_lng > 180)) {
+        if (location_lng !== undefined && (typeof location_lng !== 'number' || Number.isNaN(location_lng) || location_lng < -180 || location_lng > 180)) {
           return sendJson(res, 400, { error: 'Invalid longitude value. Range: -180 to 180', demoOnly: true }, req);
         }
 
-        const newId = `INC-2026-${Math.floor(1000 + Math.random() * 9000)}`;
+        const newId = `INC-2026-${crypto.randomInt(1000, 10000)}`;
         const now = new Date().toISOString();
-        const safeAddress = sanitizeString(location_address, 200) || 'Bengaluru, Karnataka, India';
-
         const incident = {
           id: newId,
           status: 'ACTIVE',
           language: language || 'en',
           location_lat: location_lat !== undefined ? location_lat : 12.9716,
           location_lng: location_lng !== undefined ? location_lng : 77.5946,
-          location_address: safeAddress,
+          location_address: sanitizeString(location_address, 200) || 'Bengaluru, Karnataka, India',
           created_at: now,
           resolved_at: null
         };
@@ -256,50 +253,38 @@ function handleRequest(req, res) {
         });
 
         return sendJson(res, 201, { success: true, demoOnly: true, incident }, req);
-      });
-    }
-
-    return sendJson(res, 405, { error: `Method '${method}' not allowed on /api/incidents. Supported: GET, POST`, demoOnly: true }, req);
-  }
-
-  // GET /api/incidents/:id
-  const incidentMatch = pathname.match(/^\/api\/incidents\/([a-zA-Z0-9_-]+)$/);
-  if (incidentMatch) {
-    if (method !== 'GET') {
-      return sendJson(res, 405, { error: `Method '${method}' not allowed. Supported: GET`, demoOnly: true }, req);
-    }
-    const incId = incidentMatch[1];
-    const incident = db.getIncidentById(incId);
-    if (!incident) return sendJson(res, 404, { error: 'Incident not found', demoOnly: true }, req);
-
-    const events = db.getEventsByIncidentId(incId);
-    return sendJson(res, 200, { demoOnly: true, incident, events }, req);
-  }
-
-  // POST /api/incidents/:id/events
-  const eventMatch = pathname.match(/^\/api\/incidents\/([a-zA-Z0-9_-]+)\/events$/);
-  if (eventMatch) {
-    if (method !== 'POST') {
-      return sendJson(res, 405, { error: `Method '${method}' not allowed on /api/incidents/:id/events. Supported: POST`, demoOnly: true }, req);
-    }
-    const incId = eventMatch[1];
-    const incident = db.getIncidentById(incId);
-    if (!incident) {
-      return sendJson(res, 404, { error: 'Incident not found', demoOnly: true }, req);
-    }
-
-    if (isRateLimited(req)) {
-      return sendJson(res, 429, {
-        error: 'Rate limit exceeded: Too many event submissions from this IP. Please wait 60 seconds.',
-        demoOnly: true
-      }, req);
-    }
-
-    return parseJsonBody(req, (err, payload) => {
-      if (err) {
-        return sendJson(res, err.statusCode || 400, { error: err.message, demoOnly: true }, req);
       }
+    );
+  }
 
+  return sendJson(res, 405, { error: `Method '${method}' not allowed on /api/incidents. Supported: GET, POST`, demoOnly: true }, req);
+}
+
+function handleIncidentById(req, res, method, incId) {
+  if (method !== 'GET') {
+    return sendJson(res, 405, { error: `Method '${method}' not allowed. Supported: GET`, demoOnly: true }, req);
+  }
+  const incident = db.getIncidentById(incId);
+  if (!incident) return sendJson(res, 404, { error: 'Incident not found', demoOnly: true }, req);
+
+  const events = db.getEventsByIncidentId(incId);
+  return sendJson(res, 200, { demoOnly: true, incident, events }, req);
+}
+
+function handleIncidentEvents(req, res, method, incId) {
+  if (method !== 'POST') {
+    return sendJson(res, 405, { error: `Method '${method}' not allowed on /api/incidents/:id/events. Supported: POST`, demoOnly: true }, req);
+  }
+  const incident = db.getIncidentById(incId);
+  if (!incident) {
+    return sendJson(res, 404, { error: 'Incident not found', demoOnly: true }, req);
+  }
+
+  return enforceRateLimitAndParse(
+    req,
+    res,
+    'Rate limit exceeded: Too many event submissions from this IP. Please wait 60 seconds.',
+    (payload) => {
       if (!payload.event_type || typeof payload.event_type !== 'string' || !payload.event_type.trim()) {
         return sendJson(res, 400, { error: 'event_type is required and must be a non-empty string', demoOnly: true }, req);
       }
@@ -319,14 +304,249 @@ function handleRequest(req, res) {
 
       db.addEvent(newEvent);
       return sendJson(res, 201, { success: true, demoOnly: true, event: newEvent }, req);
+    }
+  );
+}
+
+function handleDemoAlerts(req, res, method) {
+  if (method === 'GET') {
+    return sendJson(res, 200, { demoOnly: true, alerts: db.getAlerts() }, req);
+  }
+
+  if (method === 'POST') {
+    return enforceRateLimitAndParse(req, res, 'Rate limit exceeded.', (payload) => {
+      const { recipient_type, incident_id, recipient_name } = payload;
+      if (!recipient_type || !['VOLUNTEER', 'HOSPITAL'].includes(recipient_type)) {
+        return sendJson(res, 400, {
+          error: 'recipient_type must be either VOLUNTEER or HOSPITAL',
+          demoOnly: true
+        }, req);
+      }
+
+      const safeRecipientName = sanitizeString(recipient_name, 100) || (recipient_type === 'VOLUNTEER' ? 'Community Responder' : 'Trauma Desk');
+      const alert = {
+        id: `ALT-${crypto.randomInt(100, 1000)}`,
+        incident_id: sanitizeString(incident_id, 50) || 'INC-2026-1001',
+        recipient_type,
+        recipient_name: safeRecipientName,
+        status: 'DISPATCHED',
+        created_at: new Date().toISOString(),
+        demo_only: 1
+      };
+      db.createAlert(alert);
+      return sendJson(res, 201, {
+        success: true,
+        demoOnly: true,
+        notice: 'SIMULATED ALERT GENERATED — NOT A LIVE MEDICAL DISPATCH',
+        alert
+      }, req);
     });
   }
 
-  // GET /api/demo/volunteers
-  if (pathname === '/api/demo/volunteers') {
-    if (method !== 'GET') {
-      return sendJson(res, 405, { error: 'Method Not Allowed. Use GET.', demoOnly: true }, req);
+  return sendJson(res, 405, { error: 'Method Not Allowed. Supported: GET, POST', demoOnly: true }, req);
+}
+
+function handleTestRun(req, res, method) {
+  if (method !== 'GET') {
+    return sendJson(res, 405, { error: 'Method Not Allowed. Use GET.', demoOnly: true }, req);
+  }
+  if (process.env.NODE_ENV === 'production') {
+    return sendJson(res, 403, {
+      error: 'Test runner endpoint is disabled in production environments for safety and data integrity',
+      demoOnly: true
+    }, req);
+  }
+
+  const testResults = [];
+  const runTest = (name, fn) => {
+    try {
+      fn();
+      testResults.push({ name, status: 'PASSED' });
+    } catch (e) {
+      testResults.push({ name, status: 'FAILED', error: e.message });
     }
+  };
+
+  let testIncId = null;
+  try {
+    runTest('T1: Incidents collection is array', () => {
+      if (!Array.isArray(db.getIncidents())) throw new Error('Not an array');
+    });
+    runTest('T2: Incident creation with valid attributes', () => {
+      const inc = db.createIncident({
+        id: `INC-TEST-${Date.now()}`,
+        status: 'ACTIVE',
+        language: 'hi',
+        location_lat: 12.9716,
+        location_lng: 77.5946,
+        location_address: 'Test Location, Bengaluru',
+        created_at: new Date().toISOString()
+      });
+      testIncId = inc.id;
+      if (!inc.id || inc.language !== 'hi') throw new Error('Invalid incident created');
+    });
+    runTest('T3: Chronological event logging', () => {
+      const evt = db.addEvent({
+        id: `EVT-TEST-${Date.now()}`,
+        incident_id: testIncId,
+        event_type: 'CPR_STARTED',
+        details: 'Test CPR metronome started',
+        created_at: new Date().toISOString()
+      });
+      if (!db.getEventsByIncidentId(testIncId).some(e => e.id === evt.id)) {
+        throw new Error('Event was not persisted');
+      }
+    });
+    runTest('T4: Simulation transparency enforcement (demo_only: 1)', () => {
+      if (!db.getVolunteers().every(v => v.demo_only === 1)) throw new Error('Volunteer without demo_only flag found');
+      if (!db.getHospitals().every(h => h.demo_only === 1)) throw new Error('Hospital without demo_only flag found');
+    });
+    runTest('T5: Volunteer status workflow', () => {
+      if (db.updateVolunteerStatus(1, 'Accepted (En Route)').status !== 'Accepted (En Route)') {
+        throw new Error('Status not updated');
+      }
+    });
+    runTest('T6: Atomic database save and reload integrity', () => {
+      db.save();
+      if (!Array.isArray(db.load().incidents)) throw new Error('Reloaded data corrupted');
+    });
+  } finally {
+    db.updateVolunteerStatus(1, 'Available');
+    if (testIncId) {
+      db.data.incidents = db.data.incidents.filter(i => i.id !== testIncId);
+      db.data.incident_events = db.data.incident_events.filter(e => e.incident_id !== testIncId);
+      db.save();
+    }
+  }
+
+  const passedCount = testResults.filter(t => t.status === 'PASSED').length;
+  return sendJson(res, 200, {
+    total: testResults.length,
+    passed: passedCount,
+    failed: testResults.length - passedCount,
+    allPassed: passedCount === testResults.length,
+    results: testResults
+  }, req);
+}
+
+// Bounded Static Asset Cache (ETag + mtime revalidation)
+const staticCache = new Map();
+const MAX_STATIC_CACHE_ENTRIES = 64;
+const FORBIDDEN_FILE_PATTERNS = [
+  /\.json$/i,
+  /\.env/i,
+  /\.ya?ml$/i,
+  /\.sql$/i,
+  /\.bak$/i,
+  /\.tmp/i,
+  /\.log$/i,
+  /\.git/i,
+  /^server\.js$/i,
+  /^src\//i,
+  /^tests\//i
+];
+
+function serveStaticAsset(req, res, pathname, method) {
+  if (method !== 'GET' && method !== 'HEAD') {
+    res.writeHead(405, { ...SECURITY_HEADERS, Allow: 'GET, HEAD' });
+    return res.end('Method Not Allowed');
+  }
+
+  const filePath = pathname === '/' ? '/index.html' : pathname;
+  const normalizedBase = path.resolve(__dirname) + path.sep;
+  let safePath = path.resolve(__dirname, '.' + filePath);
+
+  if (!safePath.startsWith(normalizedBase) && safePath !== path.resolve(__dirname, 'index.html')) {
+    res.writeHead(403, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain' });
+    return res.end('Access Denied');
+  }
+
+  const cleanRelPath = path.relative(__dirname, safePath).replace(/\\/g, '/');
+  if (FORBIDDEN_FILE_PATTERNS.some(pat => pat.test(cleanRelPath))) {
+    res.writeHead(403, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain' });
+    return res.end('Access Denied: Protected System Resource');
+  }
+
+  fs.stat(safePath, (err, stats) => {
+    if (err || !stats.isFile()) {
+      safePath = path.join(__dirname, 'index.html');
+      return fs.stat(safePath, (fallbackErr, fallbackStats) => {
+        if (fallbackErr || !fallbackStats.isFile()) {
+          res.writeHead(404, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain' });
+          return res.end('Not Found');
+        }
+        sendCachedFile(req, res, safePath, fallbackStats, method);
+      });
+    }
+    sendCachedFile(req, res, safePath, stats, method);
+  });
+}
+
+function sendCachedFile(req, res, filePath, stats, method) {
+  const ext = path.extname(filePath).toLowerCase();
+  const contentType = MIME_TYPES[ext] || 'application/octet-stream';
+  const cacheControl = ext === '.html' ? 'no-cache' : 'public, max-age=3600';
+  const etag = `"${stats.size.toString(16)}-${Math.floor(stats.mtimeMs).toString(16)}"`;
+
+  if (req.headers && req.headers['if-none-match'] === etag) {
+    res.writeHead(304, { ...SECURITY_HEADERS, ETag: etag, 'Cache-Control': cacheControl });
+    return res.end();
+  }
+
+  const cached = staticCache.get(filePath);
+  if (cached && cached.mtimeMs === stats.mtimeMs && cached.size === stats.size) {
+    res.writeHead(200, {
+      ...SECURITY_HEADERS,
+      'Content-Type': cached.contentType,
+      'Cache-Control': cacheControl,
+      ETag: etag
+    });
+    return method === 'HEAD' ? res.end() : res.end(cached.content);
+  }
+
+  fs.readFile(filePath, (readErr, content) => {
+    if (readErr) {
+      res.writeHead(500, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain' });
+      return res.end('Internal Server Error');
+    }
+    if (staticCache.size >= MAX_STATIC_CACHE_ENTRIES) {
+      const oldestKey = staticCache.keys().next().value;
+      staticCache.delete(oldestKey);
+    }
+    staticCache.set(filePath, {
+      content,
+      contentType,
+      mtimeMs: stats.mtimeMs,
+      size: stats.size
+    });
+    res.writeHead(200, {
+      ...SECURITY_HEADERS,
+      'Content-Type': contentType,
+      'Cache-Control': cacheControl,
+      ETag: etag
+    });
+    return method === 'HEAD' ? res.end() : res.end(content);
+  });
+}
+
+// Built-in HTTP Request Dispatcher
+function handleRequest(req, res) {
+  const parsedUrl = url.parse(req.url, true);
+  const pathname = parsedUrl.pathname || '/';
+  const method = req.method;
+
+  if (method === 'OPTIONS') return handleCorsPreflight(req, res);
+  if (pathname === '/api/health') return handleHealth(req, res, method);
+  if (pathname === '/api/incidents') return handleIncidentsCollection(req, res, method);
+
+  const incidentMatch = pathname.match(/^\/api\/incidents\/([a-zA-Z0-9_-]+)$/);
+  if (incidentMatch) return handleIncidentById(req, res, method, incidentMatch[1]);
+
+  const eventMatch = pathname.match(/^\/api\/incidents\/([a-zA-Z0-9_-]+)\/events$/);
+  if (eventMatch) return handleIncidentEvents(req, res, method, eventMatch[1]);
+
+  if (pathname === '/api/demo/volunteers') {
+    if (method !== 'GET') return sendJson(res, 405, { error: 'Method Not Allowed. Use GET.', demoOnly: true }, req);
     return sendJson(res, 200, {
       demoOnly: true,
       notice: 'SYNTHETIC SAMPLE DATA FOR DEMONSTRATION PURPOSES ONLY',
@@ -334,60 +554,10 @@ function handleRequest(req, res) {
     }, req);
   }
 
-  // GET & POST /api/demo/alerts
-  if (pathname === '/api/demo/alerts') {
-    if (method === 'GET') {
-      return sendJson(res, 200, {
-        demoOnly: true,
-        alerts: db.getAlerts()
-      }, req);
-    }
+  if (pathname === '/api/demo/alerts') return handleDemoAlerts(req, res, method);
 
-    if (method === 'POST') {
-      if (isRateLimited(req)) {
-        return sendJson(res, 429, { error: 'Rate limit exceeded.', demoOnly: true }, req);
-      }
-
-      return parseJsonBody(req, (err, payload) => {
-        if (err) return sendJson(res, err.statusCode || 400, { error: err.message, demoOnly: true }, req);
-
-        const { recipient_type, incident_id, recipient_name } = payload || {};
-        if (!recipient_type || !['VOLUNTEER', 'HOSPITAL'].includes(recipient_type)) {
-          return sendJson(res, 400, {
-            error: 'recipient_type must be either VOLUNTEER or HOSPITAL',
-            demoOnly: true
-          }, req);
-        }
-
-        const safeRecipientName = sanitizeString(recipient_name, 100) || (recipient_type === 'VOLUNTEER' ? 'Community Volunteer' : 'Trauma Desk');
-
-        const alert = {
-          id: `ALT-${Math.floor(100 + Math.random() * 900)}`,
-          incident_id: sanitizeString(incident_id, 50) || 'INC-2026-1001',
-          recipient_type,
-          recipient_name: safeRecipientName,
-          status: 'DISPATCHED',
-          created_at: new Date().toISOString(),
-          demo_only: 1
-        };
-        db.createAlert(alert);
-        return sendJson(res, 201, {
-          success: true,
-          demoOnly: true,
-          notice: 'SIMULATED ALERT GENERATED — NOT A LIVE MEDICAL DISPATCH',
-          alert
-        }, req);
-      });
-    }
-
-    return sendJson(res, 405, { error: 'Method Not Allowed. Supported: GET, POST', demoOnly: true }, req);
-  }
-
-  // GET /api/demo/hospitals
   if (pathname === '/api/demo/hospitals') {
-    if (method !== 'GET') {
-      return sendJson(res, 405, { error: 'Method Not Allowed. Use GET.', demoOnly: true }, req);
-    }
+    if (method !== 'GET') return sendJson(res, 405, { error: 'Method Not Allowed. Use GET.', demoOnly: true }, req);
     return sendJson(res, 200, {
       demoOnly: true,
       notice: 'SYNTHETIC SAMPLE DATA FOR DEMONSTRATION PURPOSES ONLY',
@@ -395,11 +565,8 @@ function handleRequest(req, res) {
     }, req);
   }
 
-  // GET /api/metrics
   if (pathname === '/api/metrics') {
-    if (method !== 'GET') {
-      return sendJson(res, 405, { error: 'Method Not Allowed. Use GET.', demoOnly: true }, req);
-    }
+    if (method !== 'GET') return sendJson(res, 405, { error: 'Method Not Allowed. Use GET.', demoOnly: true }, req);
     return sendJson(res, 200, {
       demoOnly: true,
       totalIncidents: db.getIncidents().length,
@@ -410,171 +577,13 @@ function handleRequest(req, res) {
     }, req);
   }
 
-  // GET /api/test-run (Protected in production environments)
-  if (pathname === '/api/test-run') {
-    if (method !== 'GET') {
-      return sendJson(res, 405, { error: 'Method Not Allowed. Use GET.', demoOnly: true }, req);
-    }
+  if (pathname === '/api/test-run') return handleTestRun(req, res, method);
 
-    if (process.env.NODE_ENV === 'production') {
-      return sendJson(res, 403, {
-        error: 'Test runner endpoint is disabled in production environments for safety and data integrity',
-        demoOnly: true
-      }, req);
-    }
-
-    const testResults = [];
-    const runTest = (name, fn) => {
-      try {
-        fn();
-        testResults.push({ name, status: 'PASSED' });
-      } catch (e) {
-        testResults.push({ name, status: 'FAILED', error: e.message });
-      }
-    };
-
-    let testIncId = null;
-    try {
-      runTest('T1: Incidents collection is array', () => {
-        const incs = db.getIncidents();
-        if (!Array.isArray(incs)) throw new Error('Not an array');
-      });
-
-      runTest('T2: Incident creation with valid attributes', () => {
-        const inc = db.createIncident({
-          id: `INC-TEST-${Date.now()}`,
-          status: 'ACTIVE',
-          language: 'hi',
-          location_lat: 12.9716,
-          location_lng: 77.5946,
-          location_address: 'Test Location, Bengaluru',
-          created_at: new Date().toISOString()
-        });
-        testIncId = inc.id;
-        if (!inc.id || inc.language !== 'hi') throw new Error('Invalid incident created');
-      });
-
-      runTest('T3: Chronological event logging', () => {
-        const evt = db.addEvent({
-          id: `EVT-TEST-${Date.now()}`,
-          incident_id: testIncId,
-          event_type: 'CPR_STARTED',
-          details: 'Test CPR metronome started',
-          created_at: new Date().toISOString()
-        });
-        const events = db.getEventsByIncidentId(testIncId);
-        if (!events.some(e => e.id === evt.id)) throw new Error('Event was not persisted');
-      });
-
-      runTest('T4: Simulation transparency enforcement (demo_only: 1)', () => {
-        const vols = db.getVolunteers();
-        if (!vols.every(v => v.demo_only === 1)) throw new Error('Volunteer without demo_only flag found');
-        const hosps = db.getHospitals();
-        if (!hosps.every(h => h.demo_only === 1)) throw new Error('Hospital without demo_only flag found');
-      });
-
-      runTest('T5: Volunteer status workflow', () => {
-        const updated = db.updateVolunteerStatus(1, 'Accepted (En Route)');
-        if (updated.status !== 'Accepted (En Route)') throw new Error('Status not updated');
-      });
-
-      runTest('T6: Atomic database save and reload integrity', () => {
-        db.save();
-        const reloaded = db.load();
-        if (!Array.isArray(reloaded.incidents)) throw new Error('Reloaded data corrupted');
-      });
-    } finally {
-      // Revert test mutations so production state remains clean
-      db.updateVolunteerStatus(1, 'Available');
-      if (testIncId) {
-        db.data.incidents = db.data.incidents.filter(i => i.id !== testIncId);
-        db.data.incident_events = db.data.incident_events.filter(e => e.incident_id !== testIncId);
-        db.save();
-      }
-    }
-
-    const passedCount = testResults.filter(t => t.status === 'PASSED').length;
-    return sendJson(res, 200, {
-      total: testResults.length,
-      passed: passedCount,
-      failed: testResults.length - passedCount,
-      allPassed: passedCount === testResults.length,
-      results: testResults
-    }, req);
-  }
-
-  // 3. Catch-All for Unknown /api/* Requests (Never fall through to index.html for API calls)
   if (pathname.startsWith('/api/')) {
-    return sendJson(res, 404, {
-      error: `API route '${pathname}' not found`,
-      demoOnly: true
-    }, req);
+    return sendJson(res, 404, { error: `API route '${pathname}' not found`, demoOnly: true }, req);
   }
 
-  // 4. Static File Serving with Strict Whitelist & Blacklist Controls
-
-  // Static files only allow GET and HEAD
-  if (method !== 'GET' && method !== 'HEAD') {
-    res.writeHead(405, { ...SECURITY_HEADERS, 'Allow': 'GET, HEAD' });
-    return res.end('Method Not Allowed');
-  }
-
-  let filePath = pathname === '/' ? '/index.html' : pathname;
-  const normalizedBase = path.resolve(__dirname) + path.sep;
-  let safePath = path.resolve(__dirname, '.' + filePath);
-
-  // Security Guard: Prevent directory traversal (CWE-22)
-  if (!safePath.startsWith(normalizedBase) && safePath !== path.resolve(__dirname, 'index.html')) {
-    res.writeHead(403, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain' });
-    return res.end('Access Denied');
-  }
-
-  // Security Guard: Information Disclosure Prevention
-  // Disallow access to backend scripts, environment secrets, database dumps, and config files
-  const cleanRelPath = path.relative(__dirname, safePath).replace(/\\/g, '/');
-  const FORBIDDEN_FILE_PATTERNS = [
-    /\.json$/i,            // Database files & package.json
-    /\.env/i,              // Environment secrets
-    /\.ya?ml$/i,           // Deployment configuration
-    /\.sql$/i,             // Database schemas
-    /\.bak$/i,             // Database backups
-    /\.tmp/i,              // Temp files
-    /\.log$/i,             // Log dumps
-    /\.git/i,              // Git metadata
-    /^server\.js$/i,       // Primary server script
-    /^src\//i,             // Backend source modules
-    /^tests\//i            // Test suites
-  ];
-
-  if (FORBIDDEN_FILE_PATTERNS.some(pat => pat.test(cleanRelPath))) {
-    res.writeHead(403, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain' });
-    return res.end('Access Denied: Protected System Resource');
-  }
-
-  fs.stat(safePath, (err, stats) => {
-    if (err || !stats.isFile()) {
-      // Client-side SPA routing fallback to index.html
-      safePath = path.join(__dirname, 'index.html');
-    }
-
-    const ext = path.extname(safePath).toLowerCase();
-    const contentType = MIME_TYPES[ext] || 'application/octet-stream';
-
-    fs.readFile(safePath, (readErr, content) => {
-      if (readErr) {
-        res.writeHead(500, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain' });
-        return res.end('Internal Server Error');
-      }
-      res.writeHead(200, {
-        ...SECURITY_HEADERS,
-        'Content-Type': contentType
-      });
-      if (method === 'HEAD') {
-        return res.end();
-      }
-      res.end(content);
-    });
-  });
+  return serveStaticAsset(req, res, pathname, method);
 }
 
 const server = http.createServer(handleRequest);

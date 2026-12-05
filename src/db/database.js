@@ -7,6 +7,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 
 function resolveDbPath(customPath) {
   if (customPath) return path.resolve(customPath);
@@ -124,10 +125,12 @@ class GoldenHourDB {
 
   save(dataToSave) {
     const data = dataToSave || this.data;
-    const tempFile = `${this.dbFile}.tmp.${Date.now()}.${Math.floor(Math.random() * 1000)}`;
+    const tempFile = `${this.dbFile}.tmp.${Date.now()}.${crypto.randomInt(1000, 10000)}`;
 
     try {
-      const jsonString = JSON.stringify(data, null, 2);
+      const jsonString = process.env.NODE_ENV === 'production'
+        ? JSON.stringify(data)
+        : JSON.stringify(data, null, 2);
 
       // Write complete payload to temp file first
       fs.writeFileSync(tempFile, jsonString, 'utf8');
@@ -190,7 +193,7 @@ class GoldenHourDB {
   getEventsByIncidentId(incidentId) {
     return this.data.incident_events
       .filter(e => e.incident_id === incidentId)
-      .sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+      .sort((a, b) => (b.created_at > a.created_at ? 1 : b.created_at < a.created_at ? -1 : 0));
   }
 
   getAllEvents() {

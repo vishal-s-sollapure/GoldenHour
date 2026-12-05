@@ -54,10 +54,11 @@ class MetricsEngine {
     }
 
     if (logsEl) {
+      const esc = window.escapeHtml || (s => String(s ?? ''));
       logsEl.innerHTML = this.actionLogs.map(l => `
         <div class="timeline-log-item">
-          <span class="log-time">${l.timestamp}</span>
-          <span class="log-action">${l.actionName}</span>
+          <span class="log-time">${esc(l.timestamp)}</span>
+          <span class="log-action">${esc(l.actionName)}</span>
         </div>
       `).join('');
     }

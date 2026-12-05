@@ -41,14 +41,18 @@ class CprMetronome {
       const gain = this.audioCtx.createGain();
 
       // High pitch accent for beat 1 of 30, solid tone for rest
-      osc.frequency.value = (this.beatCount % 30 === 1) ? 900 : 650;
+      osc.frequency.value = (this.beatCount % 30 === 1) ? 950 : 750;
       osc.type = 'sine';
 
-      gain.gain.setValueAtTime(0.3, this.audioCtx.currentTime);
+      gain.gain.setValueAtTime(0.22, this.audioCtx.currentTime);
       gain.gain.exponentialRampToValueAtTime(0.001, this.audioCtx.currentTime + 0.08);
 
       osc.connect(gain);
       gain.connect(this.audioCtx.destination);
+      osc.onended = () => {
+        osc.disconnect();
+        gain.disconnect();
+      };
 
       osc.start();
       osc.stop(this.audioCtx.currentTime + 0.08);
@@ -73,3 +77,6 @@ class CprMetronome {
 }
 
 const cprMetronome = new CprMetronome();
+if (typeof window !== 'undefined') {
+  window.cprMetronome = cprMetronome;
+}

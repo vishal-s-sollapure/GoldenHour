@@ -4,16 +4,6 @@
  * victim info, and estimated arrival details before arrival.
  */
 
-function escapeHtml(str) {
-  if (str === null || str === undefined) return '';
-  return String(str)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
 class HospitalEngine {
   constructor() {
     this.incomingAlerts = [

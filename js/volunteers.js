@@ -22,6 +22,7 @@ class VolunteersEngine {
   renderVolunteersList() {
     const listEl = document.getElementById('volunteersListContainer');
     if (!listEl) return;
+    const esc = window.escapeHtml || (s => String(s ?? ''));
 
     listEl.innerHTML = `
       <div class="volunteer-radar-box">
@@ -48,13 +49,13 @@ class VolunteersEngine {
             return `
               <div class="volunteer-card ${isAccepted ? 'accepted-card' : ''}">
                 <div class="v-header">
-                  <span class="v-name">${v.name}</span>
-                  <span class="v-badge ${badgeClass}">${v.status}</span>
+                  <span class="v-name">${esc(v.name)}</span>
+                  <span class="v-badge ${badgeClass}">${esc(v.status)}</span>
                 </div>
-                <div class="v-qual">${v.qualification}</div>
+                <div class="v-qual">${esc(v.qualification)}</div>
                 <div class="v-meta">
-                  <span>📍 ${v.distance} away</span>
-                  <span>⏱ Simulated ETA ~${v.eta}</span>
+                  <span>📍 ${esc(v.distance)} away</span>
+                  <span>⏱ Simulated ETA ~${esc(v.eta)}</span>
                 </div>
               </div>
             `;
